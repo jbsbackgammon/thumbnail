@@ -159,7 +159,7 @@
       <div class="jbsui-saved-settings" id="savedSettings"></div>
     </dialog>
   <script src="https://jbsbackgammon.github.io/common/brand.js?v=10"></script>
-  <script src="https://jbsbackgammon.github.io/common/members.js?v=2"></script>
+  <script src="https://jbsbackgammon.github.io/common/members.js?v=3"></script>
   <script src="https://jbsbackgammon.github.io/common/naming.js?v=1"></script>
   <script src="https://jbsbackgammon.github.io/common/ui.js?v=2"></script>
   <script>
@@ -175,7 +175,7 @@
         document.documentElement.removeAttribute('data-jbsui-keyboard-focus');
       });
 
-      const APP_BUILD = '157';
+      const APP_BUILD = '158';
       const pageQuery = new URLSearchParams(location.search);
       const work = ['1', '2', '3'].includes(pageQuery.get('work')) ? pageQuery.get('work') : '1';
       const WORKSPACE_DB_KEY = `workspace-${work}`;
@@ -1200,6 +1200,25 @@
           img.src = src;
         });
       }
+      const pendingTypedPlayers = { left: null, right: null };
+      function matchTypedPlayer(side, { retry = false } = {}) {
+        const input = $(side + 'Name');
+        if (retry) {
+          const pending = pendingTypedPlayers[side];
+          if (!pending || pending.name !== input.value || pending.epoch !== photoEpoch[side]) return;
+        } else {
+          // Invalidate a slower photo request when the name is edited again.
+          photoEpoch[side]++;
+        }
+        const select = $(side + 'Player');
+        const option = window.JBSMembers?.findNameOption?.(select, input.value);
+        pendingTypedPlayers[side] = null;
+        if (option) {
+          applyPlayer(side, option.value, true).then(scheduleWorkspaceSave);
+        } else if (!retry && input.value.trim() && select.options.length <= 1) {
+          pendingTypedPlayers[side] = { name: input.value, epoch: photoEpoch[side] };
+        }
+      }
       async function applyPlayer(side, playerId, forcePhoto = true) {
         const request = ++photoEpoch[side];
         const p = players.find(x => x.id === playerId);
@@ -1213,7 +1232,7 @@
           render();
           return;
         }
-        $(side + 'Name').value = p.name || '';
+        if ($(side + 'Name').value !== p.name) $(side + 'Name').value = p.name || '';
         $(side + 'Roman').value = p.roman || '';
         if (forcePhoto) {
           state[side + 'Image'] = null;
@@ -1386,7 +1405,19 @@
         });
 
         for (const side of ['left', 'right']) {
+          const nameInput = $(side + 'Name');
+          let composing = false;
+          nameInput.addEventListener('compositionstart', () => { composing = true; photoEpoch[side]++; pendingTypedPlayers[side] = null; });
+          nameInput.addEventListener('compositionend', () => {
+            composing = false;
+            matchTypedPlayer(side);
+          });
+          nameInput.addEventListener('input', event => {
+            if (!composing && !event.isComposing) matchTypedPlayer(side);
+          });
+          $(side + 'Roman').addEventListener('input', () => { pendingTypedPlayers[side] = null; });
           JBSUI.bindPresetSelect($(side + 'Player'), async id => {
+            pendingTypedPlayers[side] = null;
             await applyPlayer(side, id, true);
             scheduleWorkspaceSave();
           });
@@ -1607,6 +1638,7 @@
         const brandTask = brandPromise.then(() => refreshStartupBrand(restored, guard));
         const memberTask = memberPromise.then(async () => {
           populate();
+          for (const side of ['left', 'right']) matchTypedPlayer(side, { retry: true });
           if (restored) {
             await restoreSnapshotPhotos(restored, side => side === 'bg'
               ? !guard.changed('bgPhoto')
